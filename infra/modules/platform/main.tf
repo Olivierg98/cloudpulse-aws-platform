@@ -275,7 +275,7 @@ resource "aws_autoscaling_group" "app" {
   health_check_grace_period = 180
   launch_template {
     id      = aws_launch_template.app.id
-    version = "$Latest"
+    version = aws_launch_template.app.latest_version
   }
   instance_refresh {
     strategy = "Rolling"
