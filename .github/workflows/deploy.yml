@@ -79,7 +79,10 @@ jobs:
             --repository-name "${{ inputs.environment == 'prod' && 'cloudpulse-prod' || 'cloudpulse-dev' }}" \
             --image-ids imageTag="${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}" \
             --query 'imageDetails[0].imageDigest' --output text)
+
           IMAGE_URI="${{ steps.ecr.outputs.repository }}@$IMAGE_DIGEST"
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "EXPECTED_VERSION=${IMAGE_DIGEST#sha256:}" >> "$GITHUB_ENV"
           if [ "${{ inputs.environment }}" = "prod" ]; then
             terraform -chdir="$TF_DIR" apply -auto-approve \
               -var="app_image=$IMAGE_URI" \
@@ -89,8 +92,16 @@ jobs:
             terraform -chdir="$TF_DIR" apply -auto-approve -var="app_image=$IMAGE_URI"
           fi
 
+      - name: Wait for rolling deployment
+        timeout-minutes: 25
+        run: |
+          ASG_NAME=$(terraform -chdir="$TF_DIR" output -raw autoscaling_group)
+          bash scripts/wait-for-rollout.sh "$ASG_NAME"
+
       - name: Smoke test
-        run: ./scripts/smoke-test.sh "$(terraform -chdir="$TF_DIR" output -raw application_url)"
+        run: |
+          : "${EXPECTED_VERSION:?Expected version missing}"
+          ./scripts/smoke-test.sh "$(terraform -chdir="$TF_DIR" output -raw application_url)" "$EXPECTED_VERSION"
 
       - name: Write deployment summary
         run: |
