@@ -70,3 +70,6 @@ output "ecr_repository_url" {
 output "dashboard" {
   value = module.platform.dashboard
 }
+output "autoscaling_group" {
+  value = module.platform.autoscaling_group
+}

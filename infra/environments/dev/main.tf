@@ -49,3 +49,7 @@ output "application_url" {
 output "ecr_repository_url" {
   value = module.platform.ecr_repository_url
 }
+
+output "autoscaling_group" {
+  value = module.platform.autoscaling_group
+}
