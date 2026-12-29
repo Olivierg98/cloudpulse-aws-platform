@@ -11,58 +11,79 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: cloudpulse-${{ inputs.environment }}
   cancel-in-progress: false
 
-jobs:
-  deploy:
-    runs-on: ubuntu-latest
-    environment: ${{ inputs.environment }}
-    env:
-      TF_IN_AUTOMATION: true
-      TF_INPUT: false
-      AWS_REGION: eu-west-2
-      TF_DIR: infra/environments/${{ inputs.environment }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  AWS_REGION: eu-west-2
+  TF_DIR: infra/environments/${{ inputs.environment }}
+  TARGET_ENV: ${{ inputs.environment }}
+  AWS_PAGER: ""
 
-      - name: Configure AWS credentials with GitHub OIDC
+jobs:
+  plan:
+    name: Prepare image and plan
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: ${{ inputs.environment }}-plan
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      object_key: ${{ steps.save.outputs.object_key }}
+      object_version: ${{ steps.save.outputs.object_version }}
+      plan_sha256: ${{ steps.save.outputs.plan_sha256 }}
+      backend_sha256: ${{ steps.save.outputs.backend_sha256 }}
+      created_at: ${{ steps.save.outputs.created_at }}
+      attempt: ${{ steps.save.outputs.attempt }}
+      expected_version: ${{ steps.image.outputs.expected_version }}
+    steps:
+      - name: Check out the triggering commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Authenticate with restricted planning role
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
 
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.16.2"
+          terraform_wrapper: false
 
       - name: Configure remote state
+        env:
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          EXPECTED_ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
         run: |
-          cp "$TF_DIR/backend.tf.example" "$TF_DIR/backend.tf"
-          sed -i "s/REPLACE_WITH_STATE_BUCKET/${{ secrets.TF_STATE_BUCKET }}/" "$TF_DIR/backend.tf"
+          set -euo pipefail
+          [[ "$TARGET_ENV" == dev || "$TARGET_ENV" == prod ]]
+          [[ "$EXPECTED_ACCOUNT" =~ ^[0-9]{12}$ ]]
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == "$EXPECTED_ACCOUNT" ]]
+          [[ "$TF_STATE_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]
+          sed "s/REPLACE_WITH_STATE_BUCKET/$TF_STATE_BUCKET/g" "$TF_DIR/backend.tf.example" > "$TF_DIR/backend.tf"
+          terraform -chdir="$TF_DIR" init -input=false -lockfile=readonly -no-color
 
-      - name: Initialise Terraform
-        run: terraform -chdir="$TF_DIR" init
-
-      - name: Provision ECR repository
-        run: |
-          if [ "${{ inputs.environment }}" = "prod" ]; then
-            terraform -chdir="$TF_DIR" apply -auto-approve \
-              -target=module.platform.aws_ecr_repository.app \
-              -var="app_image=public.ecr.aws/docker/library/nginx:stable-alpine"
-          else
-            terraform -chdir="$TF_DIR" apply -auto-approve \
-              -target=module.platform.aws_ecr_repository.app
-          fi
-
-      - name: Resolve ECR repository
+      - name: Resolve existing ECR repository
         id: ecr
-        run: echo "repository=$(terraform -chdir="$TF_DIR" output -raw ecr_repository_url)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          repository=$(aws ecr describe-repositories \
+            --repository-names "cloudpulse-$TARGET_ENV" \
+            --query 'repositories[0].repositoryUri' --output text)
+          [[ -n "$repository" && "$repository" != None ]]
+          echo "repository=$repository" >> "$GITHUB_OUTPUT"
 
       - name: Sign in to Amazon ECR
         uses: aws-actions/amazon-ecr-login@v2
@@ -72,27 +93,189 @@ jobs:
           REPOSITORY: ${{ steps.ecr.outputs.repository }}
           IMAGE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
+          set -euo pipefail
           docker build --tag "$REPOSITORY:$IMAGE_TAG" .
           docker push "$REPOSITORY:$IMAGE_TAG"
 
-      - name: Deploy immutable application image
+      - name: Resolve immutable image digest
+        id: image
+        env:
+          REPOSITORY: ${{ steps.ecr.outputs.repository }}
+          IMAGE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
-          IMAGE_DIGEST=$(aws ecr describe-images \
-            --repository-name "${{ inputs.environment == 'prod' && 'cloudpulse-prod' || 'cloudpulse-dev' }}" \
-            --image-ids imageTag="${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}" \
+          set -euo pipefail
+          digest=$(aws ecr describe-images \
+            --repository-name "cloudpulse-$TARGET_ENV" \
+            --image-ids "imageTag=$IMAGE_TAG" \
             --query 'imageDetails[0].imageDigest' --output text)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "image_uri=$REPOSITORY@$digest" >> "$GITHUB_OUTPUT"
+          echo "expected_version=${digest#sha256:}" >> "$GITHUB_OUTPUT"
 
-          IMAGE_URI="${{ steps.ecr.outputs.repository }}@$IMAGE_DIGEST"
-          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          echo "EXPECTED_VERSION=${IMAGE_DIGEST#sha256:}" >> "$GITHUB_ENV"
-          if [ "${{ inputs.environment }}" = "prod" ]; then
-            terraform -chdir="$TF_DIR" apply -auto-approve \
-              -var="app_image=$IMAGE_URI" \
-              -var="certificate_arn=${{ secrets.ACM_CERTIFICATE_ARN }}" \
-              -var="alarm_email=${{ secrets.ALARM_EMAIL }}"
-          else
-            terraform -chdir="$TF_DIR" apply -auto-approve -var="app_image=$IMAGE_URI"
+      - name: Generate and privately store saved plan
+        id: save
+        env:
+          TF_VAR_app_image: ${{ steps.image.outputs.image_uri }}
+          CERTIFICATE_ARN: ${{ secrets.ACM_CERTIFICATE_ARN }}
+          ALARM_EMAIL: ${{ secrets.ALARM_EMAIL }}
+          PLAN_BUCKET: ${{ secrets.TF_PLAN_BUCKET }}
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          EXPECTED_ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${PLAN_BUCKET:?Private plan bucket required}"
+          [[ "$PLAN_BUCKET" != "$TF_STATE_BUCKET" ]]
+          [[ "$(aws s3api get-bucket-versioning --bucket "$PLAN_BUCKET" --expected-bucket-owner "$EXPECTED_ACCOUNT" --query Status --output text)" == Enabled ]]
+          aws s3api get-public-access-block --bucket "$PLAN_BUCKET" \
+            --expected-bucket-owner "$EXPECTED_ACCOUNT" --output json | \
+            jq -e '.PublicAccessBlockConfiguration | .BlockPublicAcls and .IgnorePublicAcls and .BlockPublicPolicy and .RestrictPublicBuckets' >/dev/null
+          if [[ "$TARGET_ENV" == prod ]]; then
+            if [[ -n "$CERTIFICATE_ARN" ]]; then export TF_VAR_certificate_arn="$CERTIFICATE_ARN"; fi
+            if [[ -n "$ALARM_EMAIL" ]]; then export TF_VAR_alarm_email="$ALARM_EMAIL"; fi
           fi
+          work=$(mktemp -d "$RUNNER_TEMP/cloudpulse-plan.XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          plan="$work/deploy.tfplan"
+          # Full plan and diagnostics stay off public logs.
+          if ! terraform -chdir="$TF_DIR" plan -input=false -no-color -lock-timeout=5m \
+            -out="$plan" >"$work/plan.log" 2>&1; then
+            echo "::error::Planning failed. Reproduce with the planning role in a private terminal."
+            exit 1
+          fi
+          # Publish only aggregate operation counts, not resource values or raw JSON.
+          counts=$(terraform -chdir="$TF_DIR" show -json "$plan" | jq -c '
+            [.resource_changes[]? | .change.actions[]] |
+            {create: (map(select(. == "create")) | length),
+             update: (map(select(. == "update")) | length),
+             delete: (map(select(. == "delete")) | length)}')
+          key="plans/$TARGET_ENV/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/deploy.tfplan"
+          hash=$(sha256sum "$plan" | cut -d ' ' -f 1)
+          backend_hash=$(sha256sum "$TF_DIR/backend.tf" | cut -d ' ' -f 1)
+          version=$(aws s3api put-object --bucket "$PLAN_BUCKET" --key "$key" \
+            --body "$plan" --server-side-encryption AES256 \
+            --expected-bucket-owner "$EXPECTED_ACCOUNT" --query VersionId --output text)
+          [[ -n "$version" && "$version" != None && "$version" != null ]]
+          created_at=$(date +%s)
+          {
+            echo "object_key=$key"
+            echo "object_version=$version"
+            echo "plan_sha256=$hash"
+            echo "backend_sha256=$backend_hash"
+            echo "created_at=$created_at"
+            echo "attempt=$GITHUB_RUN_ATTEMPT"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Terraform plan ready for private review"
+            echo "- Environment: $TARGET_ENV"
+            echo "- Commit: $GITHUB_SHA"
+            echo "- Operations (replacement counts as create and delete): $counts"
+            echo "- Private object key: $key"
+            echo "- S3 object version: $version"
+            echo "- Plan SHA-256: $hash"
+            echo "- Created (UTC): $(date -u -d "@$created_at" --iso-8601=seconds)"
+            echo "- Review the full saved plan privately before approving production."
+            echo "- Approval expires after six hours; restart the entire workflow if expired."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Apply reviewed plan and verify
+    needs: plan
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # The prod environment requires approval before this job can start.
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out the same commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Reject expired or reused plans
+        env:
+          CREATED_AT: ${{ needs.plan.outputs.created_at }}
+          PLAN_ATTEMPT: ${{ needs.plan.outputs.attempt }}
+        run: |
+          set -euo pipefail
+          [[ "$CREATED_AT" =~ ^[0-9]+$ ]]
+          [[ "$PLAN_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]] || {
+            echo "::error::Restart the entire workflow; do not retry only the apply job."
+            exit 1
+          }
+          age=$(( $(date +%s) - CREATED_AT ))
+          (( age >= 0 && age <= 21600 )) || {
+            echo "::error::Plan expired. Generate and review a new plan."
+            exit 1
+          }
+
+      - name: Authenticate with deployment role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+          role-duration-seconds: 7200
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.16.2"
+          terraform_wrapper: false
+
+      - name: Initialise the same remote backend
+        env:
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          EXPECTED_BACKEND_HASH: ${{ needs.plan.outputs.backend_sha256 }}
+          EXPECTED_ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$TARGET_ENV" == dev || "$TARGET_ENV" == prod ]]
+          [[ "$EXPECTED_ACCOUNT" =~ ^[0-9]{12}$ ]]
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == "$EXPECTED_ACCOUNT" ]]
+          [[ "$TF_STATE_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]
+          sed "s/REPLACE_WITH_STATE_BUCKET/$TF_STATE_BUCKET/g" "$TF_DIR/backend.tf.example" > "$TF_DIR/backend.tf"
+          [[ "$(sha256sum "$TF_DIR/backend.tf" | cut -d ' ' -f 1)" == "$EXPECTED_BACKEND_HASH" ]]
+          terraform -chdir="$TF_DIR" init -input=false -lockfile=readonly -no-color
+
+      - name: Download, verify and apply the exact saved plan
+        env:
+          PLAN_BUCKET: ${{ secrets.TF_PLAN_BUCKET }}
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          EXPECTED_ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
+          PLAN_KEY: ${{ needs.plan.outputs.object_key }}
+          PLAN_VERSION: ${{ needs.plan.outputs.object_version }}
+          PLAN_HASH: ${{ needs.plan.outputs.plan_sha256 }}
+          CREATED_AT: ${{ needs.plan.outputs.created_at }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${PLAN_BUCKET:?Private plan bucket required}"
+          [[ "$PLAN_BUCKET" != "$TF_STATE_BUCKET" ]]
+          [[ "$PLAN_KEY" == "plans/$TARGET_ENV/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/deploy.tfplan" ]]
+          [[ -n "$PLAN_VERSION" && "$PLAN_VERSION" != None && "$PLAN_VERSION" != null ]]
+          [[ "$PLAN_HASH" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$CREATED_AT" =~ ^[0-9]+$ ]]
+          age=$(( $(date +%s) - CREATED_AT ))
+          (( age >= 0 && age <= 21600 ))
+          work=$(mktemp -d "$RUNNER_TEMP/cloudpulse-apply.XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          plan="$work/deploy.tfplan"
+          aws s3api get-object --bucket "$PLAN_BUCKET" --key "$PLAN_KEY" \
+            --version-id "$PLAN_VERSION" --expected-bucket-owner "$EXPECTED_ACCOUNT" "$plan" >/dev/null
+          printf '%s  %s\n' "$PLAN_HASH" "$plan" | sha256sum --check --status
+          # A saved plan is already approved by Terraform; GitHub is the human gate.
+          # No new plan, no -var overrides, no -auto-approve.
+          if ! terraform -chdir="$TF_DIR" apply -input=false -no-color -lock-timeout=5m \
+            "$plan" >"$work/apply.log" 2>&1; then
+            echo "::error::Apply failed. Inspect state privately; do not retry the same plan."
+            exit 1
+          fi
+          echo "Approved saved plan applied successfully."
 
       - name: Wait for rolling deployment
         timeout-minutes: 25
@@ -101,13 +284,17 @@ jobs:
           bash scripts/wait-for-rollout.sh "$ASG_NAME"
 
       - name: Smoke test
+        env:
+          EXPECTED_VERSION: ${{ needs.plan.outputs.expected_version }}
         run: |
           : "${EXPECTED_VERSION:?Expected version missing}"
           ./scripts/smoke-test.sh "$(terraform -chdir="$TF_DIR" output -raw application_url)" "$EXPECTED_VERSION"
 
       - name: Write deployment summary
         run: |
-          echo "### CloudPulse deployment" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Environment: ${{ inputs.environment }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Commit: ${{ github.sha }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- URL: $(terraform -chdir="$TF_DIR" output -raw application_url)" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### CloudPulse deployment verified"
+            echo "- Environment: $TARGET_ENV"
+            echo "- Commit: $GITHUB_SHA"
+            echo "- URL: $(terraform -chdir="$TF_DIR" output -raw application_url)"
+          } >> "$GITHUB_STEP_SUMMARY"
