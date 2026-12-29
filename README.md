@@ -115,7 +115,7 @@ terraform -chdir=infra/environments/prod validate
 
 The recommended release path is the manual **Deploy AWS** GitHub Actions workflow. It uses OIDC for temporary AWS credentials and deploys a uniquely tagged, digest-pinned container image.
 
-For local administration, prerequisites are AWS CLI credentials, Terraform 1.7+, and an AWS account with permission to create the documented resources. Start with development; production enables chargeable NAT, RDS, WAF and security services.
+For local administration, prerequisites are AWS CLI credentials, Terraform 1.16.2, and an AWS account with permission to create the documented resources. Start with development; production enables chargeable NAT, RDS, WAF and security services.
 
 ```bash
 cd infra/environments/dev

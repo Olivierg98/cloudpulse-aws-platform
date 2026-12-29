@@ -22,6 +22,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.16.2"
       - run: terraform fmt -check -recursive
       - name: Validate bootstrap
         run: terraform -chdir=infra/bootstrap init -backend=false && terraform -chdir=infra/bootstrap validate
