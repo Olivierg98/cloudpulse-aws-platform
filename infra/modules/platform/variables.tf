@@ -31,9 +31,8 @@ variable "desired_capacity" {
 }
 
 variable "app_image" {
-  description = "Immutable container image URI. Defaults to a public nginx image for an infrastructure-only deployment."
+  description = "Required application container image URI, preferably pinned by digest."
   type        = string
-  default     = "public.ecr.aws/docker/library/nginx:stable-alpine"
 }
 
 variable "use_private_subnets" {
