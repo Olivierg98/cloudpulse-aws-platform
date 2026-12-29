@@ -27,8 +27,7 @@ variable "aws_region" {
   default = "eu-west-2"
 }
 variable "app_image" {
-  type    = string
-  default = "public.ecr.aws/docker/library/nginx:stable-alpine"
+  type = string
 }
 variable "alarm_email" {
   type      = string

@@ -113,25 +113,20 @@ terraform -chdir=infra/environments/prod validate
 
 ## Deploy to AWS
 
-The recommended release path is the manual **Deploy AWS** GitHub Actions workflow. It uses OIDC for temporary AWS credentials and deploys a uniquely tagged, digest-pinned container image.
+The supported deployment method is the manual **Deploy AWS**
+GitHub Actions workflow. It uses OIDC for temporary AWS
+credentials and deploys a digest-pinned container image.
 
-For local administration, prerequisites are AWS CLI credentials, Terraform 1.16.2, and an AWS account with permission to create the documented resources. Start with development; production enables chargeable NAT, RDS, WAF and security services.
+Local Terraform deployments require an explicit `app_image`
+URI containing a compatible CloudPulse application listening
+on port 8000. No default application image is provided.
 
-```bash
-cd infra/environments/dev
-terraform init
-terraform plan -out=tfplan
-terraform apply tfplan
-terraform output application_url
-```
+See [Deployment Governance](docs/DEPLOYMENT-GOVERNANCE.md)
+for prerequisites, saved-plan review, deployment approvals
+and initial ECR provisioning.
 
-Run the [smoke test](scripts/smoke-test.sh) against the output URL. AWS resources incur charges. Destroy them after collecting evidence:
-
-```bash
-terraform destroy
-```
-
-For repeatable releases, follow the [deployment guide](docs/DEPLOYMENT.md). Production should use a protected GitHub environment with a required reviewer.
+AWS resources incur charges. Start with development and
+review all planned changes before applying.
 
 ## Verified deployment evidence
 
