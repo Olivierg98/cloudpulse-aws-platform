@@ -261,7 +261,11 @@ resource "aws_launch_template" "app" {
 
   tag_specifications {
     resource_type = "instance"
-    tags          = { Name = local.name }
+    tags = {
+      Name        = local.name
+      Project     = var.project
+      Environment = var.environment
+    }
   }
 }
 resource "aws_autoscaling_group" "app" {

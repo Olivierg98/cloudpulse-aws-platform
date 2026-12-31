@@ -57,14 +57,16 @@ flowchart TB
 
 ### Deployment flow
 
-1. A manual GitHub Actions workflow starts the release.
-2. GitHub authenticates to AWS through OIDC and assumes a short-lived IAM role; no permanent AWS access keys are stored in GitHub.
-3. Terraform initialises against remote S3 state and ensures the ECR repository exists.
-4. GitHub builds the non-root FastAPI Docker image and pushes it to ECR using the unique immutable tag `<commit-sha>-<run-id>-<run-attempt>`.
-5. The workflow resolves the image digest and passes that exact image reference to Terraform.
-6. Terraform creates or updates the VPC, subnets, load balancer, launch template, Auto Scaling group, IAM and monitoring resources.
-7. EC2 pulls and starts the container. The Application Load Balancer exposes the service and performs health checks.
-8. Automated smoke tests call the live health, instance and database-status endpoints before the deployment is marked successful.
+1. Manually trigger the deployment workflow from main.
+2. Authenticate to AWS using OIDC and a restricted planning role.
+3. Discover the previously provisioned ECR repository.
+4. Build and push the Docker image and resolve its immutable digest.
+5. Generate and securely store a Terraform plan for review.
+6. Obtain the required production approval.
+7. Apply the exact saved plan using the deployment role.
+8. Verify the rolling EC2 deployment.
+9. Run public health, image version and access restriction tests.
+10. Verify private database status through SSM on every targeted instance.
 
 ## Target production architecture
 
@@ -141,7 +143,7 @@ The run verified:
 - An in-place EC2 launch-template update through Terraform.
 - A healthy response from `/health`.
 - Runtime information from `/api/instance`.
-- Expected `configured: false` status from `/api/database`, because RDS is disabled in the lower-cost development environment.
+- At the time of this deployment, the database endpoint reported `configured: false`. The endpoint is now private, with future verification performed through SSM.
 
 The [evidence checklist](docs/EVIDENCE-CHECKLIST.md) distinguishes implemented production controls from features tested in the development AWS account.
 

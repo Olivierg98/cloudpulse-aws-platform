@@ -45,7 +45,7 @@ If actionlint is not installed, use the official actionlint release to install i
 4. It generates a binary plan and puts it in a separate private, versioned S3 bucket encrypted with SSE-S3. Public GitHub logs/summary receive only operation counts, identifiers and hashes, not full plan values. Plan/apply diagnostic logs are suppressed and local temporary files deleted; reproduce failures in a private session rather than publishing logs. Other tool/application logs must still be reviewed for accidental sensitive data before sharing.
 5. The deploy job depends on plan; prod's required reviewer must inspect the private plan before approving. Dev does not require reviewer approval unless you configure it. The prod gate controls infrastructure apply, not image publishing. The GitHub gate cannot prove that a human actually read the plan; that is the review procedure.
 6. The deploy job authenticates with a different IAM role, checks backend consistency, plan freshness (six hours), run attempt, exact S3 object version and SHA-256, then applies the saved binary without recalculating the plan or overriding variables. Terraform's state locking and stale-plan check remain active. Out-of-band cloud drift not reflected in state can still cause a failure or stale assumptions.
-7. Existing wait-for-rollout.sh and smoke-test.sh verify EC2 rollout, health, expected application version and database endpoint. A failed apply or verification does not automatically roll back; use a fresh reviewed recovery plan.
+7. Rolling deployment, public smoke tests and private SSM database verification check instance health, application version, access restrictions and database status. A failed apply or verification does not automatically roll back; use a fresh reviewed recovery plan.
 
 The planning and deployment jobs use the same commit, operating system image, Terraform version and lock files. Do not retry only failed deploy jobs: start a new complete workflow and review a freshly generated plan. An approval can sit pending longer than six hours, but the apply job refuses the expired plan. S3 version pinning and checksums detect substitution; they do not establish trust in compromised workflow code. Protect main, review changes, and restrict environment administration.
 
@@ -156,3 +156,28 @@ Verify the account, environment, commit, immutable app_image digest, additions, 
 Routine Deploy AWS is triggered manually from main. Initial ECR provisioning and private plan storage setup are separate reviewed bootstrap operations. The planning job builds and pushes an immutable image, resolves the digest and generates a saved Terraform plan. The encrypted, versioned saved plan is retained privately in S3 for review. The production deployment job waits for the environment's required reviewer; it validates the plan's version, checksum, freshness and backend, then applies that exact plan and runs rolling deployment and smoke-test verification. Development uses the same saved-plan flow; a reviewer is required only if its environment is configured with one. See DEPLOYMENT-GOVERNANCE.md for prerequisites, secure plan-review steps, IAM requirements and pending live verification. Do not claim approvals or successful deployment until tested.
 
 Rollback should use a newly generated, reviewed plan selecting the previous healthy immutable digest, then run rollout and version-aware smoke tests. The current workflow automatically builds a new image; selecting an existing digest for rollback still requires a separately reviewed procedure or a future explicit rollback workflow. Do not bypass production approval.
+
+## Private database verification
+
+The public database endpoint must return HTTP 403.
+Private database checks are executed through AWS Systems
+Manager on every targeted application instance.
+
+Development expects no configured database. Production
+requires successful PostgreSQL connectivity.
+
+### AWS prerequisites
+
+- Provision the predefined SSM documents in infra/bootstrap.
+- Verify SSM Agent registration and network connectivity.
+- Restrict deployment roles to their own environment.
+- Allow ssm:SendCommand only for the matching CloudPulse
+  verification document and EC2 instances tagged
+  Project=cloudpulse and Environment=dev or prod.
+- Allow ssm:GetCommandInvocation to read command results.
+- Do not grant unrestricted SSM shell execution.
+- Keep SSM document modification permissions separate.
+- Verify that cross-environment command execution is denied.
+
+Local regression and mock tests have passed. Live AWS
+permissions, connectivity and execution remain unverified.
