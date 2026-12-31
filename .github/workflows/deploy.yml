@@ -288,7 +288,13 @@ jobs:
           EXPECTED_VERSION: ${{ needs.plan.outputs.expected_version }}
         run: |
           : "${EXPECTED_VERSION:?Expected version missing}"
-          ./scripts/smoke-test.sh "$(terraform -chdir="$TF_DIR" output -raw application_url)" "$EXPECTED_VERSION"
+          ./scripts/smoke-test.sh "$(terraform -chdir="$TF_DIR" output -raw application_url)" "$EXPECTED_VERSION" public
+
+      - name: Verify private database
+        timeout-minutes: 10
+        run: |
+          ASG_NAME=$(terraform -chdir="$TF_DIR" output -raw autoscaling_group)
+          bash scripts/verify-database.sh "$ASG_NAME" "$TARGET_ENV"
 
       - name: Write deployment summary
         run: |

@@ -1,24 +1,38 @@
 # Deployment guide
 
-CloudPulse uses GitHub Actions OIDC, so no long-lived AWS access keys are stored in GitHub.
+CloudPulse uses GitHub Actions OIDC with temporary AWS credentials.
 
 ## One-time setup
 
-1. Deploy `infra/bootstrap` with a globally unique state bucket name.
-2. Create an AWS IAM role trusted by this repository's GitHub OIDC subject.
-3. Grant the role only the services represented in Terraform and permission to assume no other role.
-4. Create GitHub environments named `dev` and `prod`; add a required reviewer to `prod`.
-5. Add environment secrets `AWS_ROLE_ARN` and `TF_STATE_BUCKET`.
-6. For production, optionally add `ACM_CERTIFICATE_ARN` and `ALARM_EMAIL`.
+Follow DEPLOYMENT-GOVERNANCE.md for:
+
+- Terraform remote state and secure saved-plan storage.
+- Separate planning and deployment IAM roles.
+- GitHub environment restrictions and production approval.
+- Reviewed initial ECR provisioning.
+- Private SSM database verification prerequisites.
 
 ## Release flow
 
-The manual deployment workflow provisions the ECR repository, builds the application, pushes an image tagged with the commit SHA, resolves its immutable digest, applies Terraform and runs the smoke test. Concurrent deployments to the same environment are prevented.
+Trigger the Deploy AWS workflow manually from main.
+
+The workflow builds an immutable application image,
+generates a saved Terraform plan, obtains required approval,
+applies the approved plan and verifies the rolling deployment.
+
+Public smoke tests verify application health, image version
+and restricted database access. Private SSM checks verify
+database status on every targeted instance.
 
 ## Rollback
 
-Find the previous healthy image digest in ECR, run Terraform with that digest as `app_image`, and verify `/health`. The Auto Scaling instance refresh replaces instances gradually while ALB health checks protect availability.
+Identify the previous healthy image digest in ECR.
+Generate and review a fresh recovery plan using that digest.
+Apply only after approval and repeat all deployment checks.
 
 ## Teardown
 
-Development can be destroyed directly. Production enables database deletion protection and a final snapshot; explicitly review those safeguards before teardown. Never destroy the state bucket before the environments it records.
+Review destruction plans before applying them.
+Production enables database deletion protection and requires
+a final snapshot. Preserve the Terraform state bucket until
+the infrastructure it manages has been removed.

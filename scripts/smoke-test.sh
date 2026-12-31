@@ -20,4 +20,18 @@ if [ -n "$expected_version" ]; then
   echo "Application version verified: $actual_version"
 fi
 
-curl --fail "${base_url}/api/database"
+if [ "${3:-local}" = "public" ]; then
+  for forwarded_ip in "" "127.0.0.1"; do
+    status=$(curl --silent --show-error --max-time 10 \
+      --output /dev/null --write-out '%{http_code}' \
+      -H "X-Forwarded-For: $forwarded_ip" \
+      "${base_url}/api/database")
+
+    if [ "$status" != "403" ]; then
+      echo "Database access restriction failed: HTTP $status"
+      exit 1
+    fi
+  done
+
+  echo "Public database access correctly blocked"
+fi
