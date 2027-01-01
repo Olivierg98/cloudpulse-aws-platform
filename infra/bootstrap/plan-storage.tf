@@ -12,7 +12,7 @@ resource "aws_s3_bucket" "plans" {
 }
 
 resource "aws_s3_bucket_public_access_block" "plans" {
-  count                   = length(aws_s3_bucket.plans)
+  count                   = var.plan_bucket_name == null ? 0 : 1
   bucket                  = aws_s3_bucket.plans[count.index].id
   block_public_acls       = true
   block_public_policy     = true
@@ -21,7 +21,7 @@ resource "aws_s3_bucket_public_access_block" "plans" {
 }
 
 resource "aws_s3_bucket_versioning" "plans" {
-  count  = length(aws_s3_bucket.plans)
+  count  = var.plan_bucket_name == null ? 0 : 1
   bucket = aws_s3_bucket.plans[count.index].id
   versioning_configuration {
     status = "Enabled"
@@ -29,7 +29,7 @@ resource "aws_s3_bucket_versioning" "plans" {
 }
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "plans" {
-  count  = length(aws_s3_bucket.plans)
+  count  = var.plan_bucket_name == null ? 0 : 1
   bucket = aws_s3_bucket.plans[count.index].id
   rule {
     apply_server_side_encryption_by_default {
@@ -39,7 +39,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "plans" {
 }
 
 resource "aws_s3_bucket_policy" "plans_tls" {
-  count  = length(aws_s3_bucket.plans)
+  count  = var.plan_bucket_name == null ? 0 : 1
   bucket = aws_s3_bucket.plans[count.index].id
   policy = jsonencode({
     Version = "2012-10-17"
@@ -57,7 +57,7 @@ resource "aws_s3_bucket_policy" "plans_tls" {
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "plans" {
-  count  = length(aws_s3_bucket.plans)
+  count  = var.plan_bucket_name == null ? 0 : 1
   bucket = aws_s3_bucket.plans[count.index].id
 
   depends_on = [aws_s3_bucket_versioning.plans]
